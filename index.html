@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMART POD · prova Bluetooth</title>
+<style>
+body{font:17px/1.45 -apple-system,"Helvetica Neue",Arial,sans-serif;margin:0;padding:20px;background:#111;color:#eee}
+h1{font-size:22px;margin:0 0 4px}.m{color:#999;font-size:14px}
+button{font:inherit;font-size:19px;padding:14px 22px;border:0;border-radius:12px;background:#1f8f86;color:#fff;margin:16px 0;width:100%}
+button:disabled{background:#444}
+#ris{font-size:24px;margin:14px 0;padding:14px;border-radius:12px;background:#1c2b2a;min-height:1.5em}
+table{border-collapse:collapse;width:100%;font-size:16px}td,th{padding:6px 4px;border-bottom:1px solid #333;text-align:right}th{color:#999;font-weight:500}
+#log{font:13px Menlo,monospace;color:#9a9;white-space:pre-wrap;margin-top:18px}
+</style></head><body>
+<h1>SMART POD · prova Bluetooth</h1>
+<div class="m">E4 fase B. Pagina di prova: legge l'ultima serie dallo stick con Web Bluetooth. Non salva e non invia nulla.</div>
+<button id="b">Collega lo stick</button>
+<div id="stato" class="m">Non collegato</div>
+<div id="ris">—</div>
+<table id="tab"></table>
+<div id="log"></div>
+<script>
+const SERVIZIO="f77f4490-ae73-4ff2-bfcf-71b0fb7f5eef",
+      RIASSUNTO="2e71e298-96e7-4a42-b65b-581d7717555f",
+      DETTAGLIO="a2d26930-b066-44f9-8693-ab7841ae9379";
+const $=id=>document.getElementById(id), dec=new TextDecoder();
+let dispositivo=null, cDett=null, avvisi=0;
+function log(t){const o=new Date().toLocaleTimeString("it-IT");$("log").textContent=o+"  "+t+"\n"+$("log").textContent;}
+function mostraDettaglio(testo){
+  let j; try{j=JSON.parse(testo);}catch(e){log("dettaglio non leggibile");return;}
+  if(!j.rip){$("tab").innerHTML="";return;}
+  let h="<tr><th>#</th><th>velocità m/s</th><th>corsa cm</th><th>VL %</th><th></th></tr>";
+  j.rip.forEach((r,i)=>{const vl=100*(j.v_ref-r[0])/j.v_ref;
+    h+=`<tr><td>${i+1}</td><td>${r[0].toFixed(2)}</td><td>${Math.round(r[1]*100)}</td><td>${vl.toFixed(0)}</td><td>${r[2]?"parz.":""}</td></tr>`;});
+  $("tab").innerHTML=h;
+}
+async function leggiTutto(cRias){
+  $("ris").textContent=dec.decode(await cRias.readValue());
+  mostraDettaglio(dec.decode(await cDett.readValue()));
+}
+async function collega(){
+  if(!navigator.bluetooth){$("stato").textContent="Questo browser non ha Web Bluetooth (Safari non ce l'ha: usa Bluefy).";log("navigator.bluetooth assente");return;}
+  try{
+    dispositivo=await navigator.bluetooth.requestDevice({filters:[{services:[SERVIZIO]}]});
+    dispositivo.addEventListener("gattserverdisconnected",()=>{$("stato").textContent="Scollegato";$("b").disabled=false;log("scollegato");});
+    $("stato").textContent="Collegamento…";
+    const srv=await (await dispositivo.gatt.connect()).getPrimaryService(SERVIZIO);
+    const cRias=await srv.getCharacteristic(RIASSUNTO); cDett=await srv.getCharacteristic(DETTAGLIO);
+    await leggiTutto(cRias);
+    cRias.addEventListener("characteristicvaluechanged",async e=>{
+      avvisi++; $("ris").textContent=dec.decode(e.target.value);
+      log("serie nuova (avviso "+avvisi+"): "+$("ris").textContent);
+      try{mostraDettaglio(dec.decode(await cDett.readValue()));}catch(err){log("dettaglio: "+err.message);}
+    });
+    await cRias.startNotifications();
+    $("stato").textContent="Collegato a "+(dispositivo.name||"SMART POD")+": aspetto le serie";$("b").disabled=true;
+    log("collegato, avvisi attivi");
+  }catch(e){$("stato").textContent="Errore: "+e.message;log("errore: "+e.message);}
+}
+$("b").onclick=collega;
+</script>
+</body></html>
