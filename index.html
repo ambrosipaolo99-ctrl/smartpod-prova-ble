@@ -9,24 +9,46 @@ button{font:inherit;font-size:19px;padding:14px 22px;border:0;border-radius:12px
 button:disabled{background:#444}
 #ris{font-size:24px;margin:14px 0;padding:14px;border-radius:12px;background:#1c2b2a;min-height:1.5em}
 table{border-collapse:collapse;width:100%;font-size:16px}td,th{padding:6px 4px;border-bottom:1px solid #333;text-align:right}th{color:#999;font-weight:500}
+#scrivi button{background:#345;font-size:17px;margin:6px 0;padding:11px}#scrivi button:disabled{background:#333;color:#777}
+#inv{font-size:17px;margin:8px 0}.ok{color:#6d8}.no{color:#f87}
 #log{font:13px Menlo,monospace;color:#9a9;white-space:pre-wrap;margin-top:18px}
 </style></head><body>
 <h1>SMART POD · prova Bluetooth</h1>
-<div class="m">E4 fase B. Pagina di prova: legge l'ultima serie dallo stick con Web Bluetooth. Non salva e non invia nulla.</div>
+<div class="m">E6. Pagina di prova: manda un esercizio allo stick e legge l'ultima serie con Web Bluetooth. Non salva nulla e non invia nulla a internet.</div>
 <button id="b">Collega lo stick</button>
 <div id="stato" class="m">Non collegato</div>
+<div id="scrivi">
+<button data-m="1|1.a.1|Hack squat|1|8-10" disabled>Manda: Hack squat, serie 1</button>
+<button data-m="1|1.b.3|Lat machine|3|10-12" disabled>Manda: Lat machine, serie 3</button>
+<button data-m="1|" disabled>Manda: nessun esercizio</button>
+<button id="dieci" disabled>10 invii di fila</button>
+</div>
+<div id="inv" class="m">Nessun invio</div>
+<div id="rif" class="m">Riferimento dell'ultima serie: —</div>
 <div id="ris">—</div>
 <table id="tab"></table>
 <div id="log"></div>
 <script>
 const SERVIZIO="f77f4490-ae73-4ff2-bfcf-71b0fb7f5eef",
       RIASSUNTO="2e71e298-96e7-4a42-b65b-581d7717555f",
-      DETTAGLIO="a2d26930-b066-44f9-8693-ab7841ae9379";
-const $=id=>document.getElementById(id), dec=new TextDecoder();
-let dispositivo=null, cDett=null, avvisi=0;
+      DETTAGLIO="a2d26930-b066-44f9-8693-ab7841ae9379",
+      ESERCIZIO="1458629e-9f84-4c70-afc3-9ca58a1bd237";
+const $=id=>document.getElementById(id), dec=new TextDecoder(), enc=new TextEncoder();
+let dispositivo=null, cDett=null, cEse=null, avvisi=0, coda=Promise.resolve();
+const pulsanti=()=>document.querySelectorAll("#scrivi button");
+const attiva=si=>pulsanti().forEach(b=>b.disabled=!si);
+const inCoda=f=>(coda=coda.catch(()=>{}).then(f));   // una richiesta Bluetooth alla volta, come in pXa
+async function manda(m){   // scrive e rilegge: vero solo se lo stick restituisce lo stesso testo
+  const dati=enc.encode(m), t0=performance.now();
+  if(cEse.writeValueWithResponse)await cEse.writeValueWithResponse(dati); else await cEse.writeValue(dati);
+  const letto=dec.decode(await cEse.readValue());
+  return {ok:letto===m,letto,ms:Math.round(performance.now()-t0)};
+}
+function esito(t,ok){$("inv").textContent=t;$("inv").className=ok?"ok":"no";log(t);}
 function log(t){const o=new Date().toLocaleTimeString("it-IT");$("log").textContent=o+"  "+t+"\n"+$("log").textContent;}
 function mostraDettaglio(testo){
   let j; try{j=JSON.parse(testo);}catch(e){log("dettaglio non leggibile");return;}
+  $("rif").textContent="Riferimento dell'ultima serie: "+(j.rif||"nessuno")+(j.errore?" (serie non calcolata: "+j.errore+")":"");
   if(!j.rip){$("tab").innerHTML="";return;}
   let h="<tr><th>#</th><th>velocità m/s</th><th>corsa cm</th><th>VL %</th><th></th></tr>";
   j.rip.forEach((r,i)=>{const vl=100*(j.v_ref-r[0])/j.v_ref;
@@ -41,7 +63,7 @@ async function collega(){
   if(!navigator.bluetooth){$("stato").textContent="Questo browser non ha Web Bluetooth (Safari non ce l'ha: usa Bluefy).";log("navigator.bluetooth assente");return;}
   try{
     dispositivo=await navigator.bluetooth.requestDevice({filters:[{services:[SERVIZIO]}]});
-    dispositivo.addEventListener("gattserverdisconnected",()=>{$("stato").textContent="Scollegato";$("b").disabled=false;log("scollegato");});
+    dispositivo.addEventListener("gattserverdisconnected",()=>{$("stato").textContent="Scollegato";$("b").disabled=false;cEse=null;attiva(false);log("scollegato");});
     $("stato").textContent="Collegamento…";
     const srv=await (await dispositivo.gatt.connect()).getPrimaryService(SERVIZIO);
     const cRias=await srv.getCharacteristic(RIASSUNTO); cDett=await srv.getCharacteristic(DETTAGLIO);
@@ -49,13 +71,28 @@ async function collega(){
     cRias.addEventListener("characteristicvaluechanged",async e=>{
       avvisi++; $("ris").textContent=dec.decode(e.target.value);
       log("serie nuova (avviso "+avvisi+"): "+$("ris").textContent);
-      try{mostraDettaglio(dec.decode(await cDett.readValue()));}catch(err){log("dettaglio: "+err.message);}
+      try{mostraDettaglio(dec.decode(await inCoda(()=>cDett.readValue())));}catch(err){log("dettaglio: "+err.message);}
     });
     await cRias.startNotifications();
     $("stato").textContent="Collegato a "+(dispositivo.name||"SMART POD")+": aspetto le serie";$("b").disabled=true;
     log("collegato, avvisi attivi");
+    try{cEse=await srv.getCharacteristic(ESERCIZIO);attiva(true);
+      log("scrittura disponibile: "+(cEse.writeValueWithResponse?"writeValueWithResponse":"writeValue"));
+    }catch(err){esito("Lo stick non offre la scrittura: "+err.message+". Spegni e riaccendi il Bluetooth del telefono e riprova.",false);}
   }catch(e){$("stato").textContent="Errore: "+e.message;log("errore: "+e.message);}
 }
 $("b").onclick=collega;
+document.querySelectorAll("#scrivi button[data-m]").forEach(b=>b.onclick=async()=>{
+  try{const r=await inCoda(()=>manda(b.dataset.m));esito(r.ok?"Inviato e riletto uguale in "+r.ms+" ms":"Riletto diverso: "+r.letto,r.ok);}
+  catch(e){esito("Invio non riuscito: "+e.message,false);}
+});
+$("dieci").onclick=async()=>{
+  let buoni=0,max=0;attiva(false);
+  for(let i=1;i<=10;i++){
+    try{const r=await inCoda(()=>manda("1|1.c."+i+"|Prova invii|"+i+"|8-10"));if(r.ok)buoni++;max=Math.max(max,r.ms);}
+    catch(e){log("invio "+i+": "+e.message);}
+  }
+  attiva(!!cEse);esito("Invii riusciti: "+buoni+" su 10 (il più lento "+max+" ms)",buoni===10);
+};
 </script>
 </body></html>
